@@ -1,0 +1,16 @@
+{
+  "admin@parking-system.test": {
+    "email": "admin@parking-system.test",
+    "name": "Facility Administrator",
+    "role": "ADMIN",
+    "passwordSalt": "93d1fd932bef27f676052aacc8460fbc",
+    "passwordHash": "54bcb30af5a4f921bb47a52f018bc93a6997c75b62eab6aedd93317e232a89f866611ff1517842c7224e12e26af73595a01dbec92212992da33bcd2a14f6ad73"
+  },
+  "driver@parking-system.test": {
+    "email": "driver@parking-system.test",
+    "name": "Registered Driver",
+    "role": "USER",
+    "passwordSalt": "5fc3fda43e038ace7895b2e08315f6b8",
+    "passwordHash": "b18a18007f967b422d31d9f7cc1fefb13664a977aef688fbabcafa397bf9d4030d39391d70ed42b8c1eaf663022b9188b6b6d9fa53a20a314ab7fd9e2ffbcdb6"
+  }
+}
