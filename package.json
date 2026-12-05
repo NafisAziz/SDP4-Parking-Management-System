@@ -1,0 +1,27 @@
+{
+  "name": "sdp4-parking-management",
+  "version": "2.0.0",
+  "description": "SDP4 Smart Parking Management System - Railway-ready Node.js and MySQL deployment",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js",
+    "db:check": "node database/check-db.js"
+  },
+  "keywords": [
+    "smart-parking",
+    "iot",
+    "qrcode",
+    "hardware-simulation"
+  ],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "dotenv": "^18.0.10",
+    "mysql2": "^3.26.1"
+  },
+  "private": true,
+  "engines": {
+    "node": ">=20"
+  }
+}
