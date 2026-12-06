@@ -84,7 +84,9 @@ const state = {
     instance: null,
     isScanning: false,
     isProcessing: false,
-    selectedSlot: null
+    selectedSlot: null,
+    startPromise: null,
+    stopPromise: null
   },
   payment: {
     ticketId: null,
@@ -2602,6 +2604,20 @@ function openDriverSlotScanner(slot = null) {
 }
 
 async function startDriverSlotScanner() {
+  const scanner = state.slotScanner;
+
+  // Do not call Html5Qrcode.start() again while a previous start/stop is pending.
+  if (scanner.startPromise) return scanner.startPromise;
+  if (scanner.stopPromise) {
+    await scanner.stopPromise;
+    return startDriverSlotScanner();
+  }
+  if (scanner.isScanning) {
+    dom.slotScanFeedback.textContent = 'Camera is already active. Point it at the selected bay QR code.';
+    dom.slotScanFeedback.className = 'slot-scan-feedback';
+    return;
+  }
+
   const ticket = state.activeTicket;
   if (state.currentUser?.role !== 'USER' || ticket?.status !== 'BOOKED') {
     dom.slotScanFeedback.textContent = 'There is no active ticket waiting for a bay scan.';
@@ -2619,88 +2635,112 @@ async function startDriverSlotScanner() {
   }
 
   dom.startSlotScanBtn.disabled = true;
-  dom.slotScanFeedback.textContent = 'Starting camera...';
-  dom.slotScanFeedback.className = 'slot-scan-feedback';
-  try {
-    if (!state.slotScanner.instance) {
-      const scannerOptions = window.Html5QrcodeSupportedFormats
-        ? { formatsToSupport: [Html5QrcodeSupportedFormats.QR_CODE] }
-        : {};
-      state.slotScanner.instance = new Html5Qrcode('driverSlotReader', scannerOptions);
-    }
-    const config = {
-      fps: 10,
-      qrbox: (viewfinderWidth, viewfinderHeight) => {
-        const size = Math.floor(Math.min(viewfinderWidth, viewfinderHeight) * 0.82);
-        return { width: size, height: size };
-      },
-      aspectRatio: 1,
-      disableFlip: false
-    };
-    let started = false;
-    let lastCameraError = null;
+  // Promise.resolve().then(...) ensures startPromise is assigned before camera startup begins.
+  const startTask = Promise.resolve().then(async () => {
+    dom.slotScanFeedback.textContent = 'Starting camera...';
+    dom.slotScanFeedback.className = 'slot-scan-feedback';
 
-    const cameraAttempts = [
-      { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
-      { facingMode: 'environment' }
-    ];
-    for (const cameraConfig of cameraAttempts) {
-      try {
-        await state.slotScanner.instance.start(cameraConfig, config, handleDriverSlotQRCode, () => {});
-        started = true;
-        break;
-      } catch (error) {
-        lastCameraError = error;
+    try {
+      if (!scanner.instance) {
+        const scannerOptions = window.Html5QrcodeSupportedFormats
+          ? { formatsToSupport: [Html5QrcodeSupportedFormats.QR_CODE] }
+          : {};
+        scanner.instance = new Html5Qrcode('driverSlotReader', scannerOptions);
       }
-    }
 
-    if (!started) {
-      try {
-        const cameras = await Html5Qrcode.getCameras();
-        const rearCameras = cameras.filter(item => /back|rear|environment|world/i.test(item.label));
-        const cameraCandidates = [...rearCameras, ...cameras.filter(item => !rearCameras.includes(item))];
-        for (const camera of cameraCandidates) {
-          try {
-            await state.slotScanner.instance.start(camera.id, config, handleDriverSlotQRCode, () => {});
-            started = true;
-            break;
-          } catch (error) {
-            lastCameraError = error;
-          }
-        }
-      } catch (error) {
-        lastCameraError = error;
-        // Fall through to the generic browser-selected camera.
-      }
-    }
+      const config = {
+        fps: 10,
+        qrbox: (viewfinderWidth, viewfinderHeight) => {
+          const size = Math.floor(Math.min(viewfinderWidth, viewfinderHeight) * 0.82);
+          return { width: size, height: size };
+        },
+        aspectRatio: 1,
+        disableFlip: false
+      };
+      let started = false;
+      let lastCameraError = null;
 
-    if (!started) {
-      for (const cameraConfig of [{ facingMode: 'user' }, {}]) {
+      const isTransitionError = error => /already under transition|cannot transition to a new state/i
+        .test(error?.message || String(error));
+
+      // Keep fallback attempts, but never issue another start() while the library
+      // reports that its camera state is already transitioning.
+      const cameraAttempts = [
+        { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+        { facingMode: 'environment' }
+      ];
+      for (const cameraConfig of cameraAttempts) {
         try {
-          await state.slotScanner.instance.start(cameraConfig, config, handleDriverSlotQRCode, () => {});
+          await scanner.instance.start(cameraConfig, config, handleDriverSlotQRCode, () => {});
           started = true;
           break;
         } catch (error) {
           lastCameraError = error;
+          if (isTransitionError(error)) throw error;
         }
       }
-    }
-    if (!started) throw lastCameraError || new Error('No available camera could be started.');
 
-    state.slotScanner.isScanning = true;
-    await optimizeDriverSlotCameraFocus();
-    dom.slotScanFeedback.textContent = 'Camera active. Center the bay QR in the guide and hold steady until it scans.';
-  } catch (error) {
-    const errorName = error?.name || '';
-    const errorMessage = error?.message || String(error);
-    if (['NotAllowedError', 'PermissionDeniedError', 'SecurityError'].includes(errorName)
-      || /permission|denied|not allowed/i.test(errorMessage)) {
-      dom.slotScanFeedback.textContent = 'Camera permission was denied. Allow camera access for this HTTPS site in your browser settings, reload, and try again. Or enter the bay code below and tap “Simulate scan”.';
-    } else {
-      dom.slotScanFeedback.textContent = `Could not start the camera: ${errorMessage}. Check browser camera permission, or enter the bay code below and tap “Simulate scan”.`;
+      if (!started) {
+        try {
+          const cameras = await Html5Qrcode.getCameras();
+          const rearCameras = cameras.filter(item => /back|rear|environment|world/i.test(item.label));
+          const cameraCandidates = [...rearCameras, ...cameras.filter(item => !rearCameras.includes(item))];
+          for (const camera of cameraCandidates) {
+            try {
+              await scanner.instance.start(camera.id, config, handleDriverSlotQRCode, () => {});
+              started = true;
+              break;
+            } catch (error) {
+              lastCameraError = error;
+              if (isTransitionError(error)) throw error;
+            }
+          }
+        } catch (error) {
+          lastCameraError = error;
+          if (isTransitionError(error)) throw error;
+          // Fall through to the generic browser-selected camera.
+        }
+      }
+
+      if (!started) {
+        for (const cameraConfig of [{ facingMode: 'user' }, {}]) {
+          try {
+            await scanner.instance.start(cameraConfig, config, handleDriverSlotQRCode, () => {});
+            started = true;
+            break;
+          } catch (error) {
+            lastCameraError = error;
+            if (isTransitionError(error)) throw error;
+          }
+        }
+      }
+      if (!started) throw lastCameraError || new Error('No available camera could be started.');
+
+      scanner.isScanning = true;
+      await optimizeDriverSlotCameraFocus();
+      dom.slotScanFeedback.textContent = 'Camera active. Center the bay QR in the guide and hold steady until it scans.';
+      dom.slotScanFeedback.className = 'slot-scan-feedback';
+    } catch (error) {
+      const errorName = error?.name || '';
+      const errorMessage = error?.message || String(error);
+      if (['NotAllowedError', 'PermissionDeniedError', 'SecurityError'].includes(errorName)
+        || /permission|denied|not allowed/i.test(errorMessage)) {
+        dom.slotScanFeedback.textContent = 'Camera permission was denied. Allow camera access for this HTTPS site in your browser settings, reload, and try again. Or enter the bay code below and tap “Simulate scan”.';
+      } else if (/already under transition|cannot transition to a new state/i.test(errorMessage)) {
+        dom.slotScanFeedback.textContent = 'The camera was still starting or stopping. Wait a moment, close the bay scanner, reopen it, and tap “Allow camera & scan” once. If it continues, reload the page and try again.';
+      } else {
+        dom.slotScanFeedback.textContent = `Could not start the camera: ${errorMessage}. Check browser camera permission, or enter the bay code below and tap “Simulate scan”.`;
+      }
+      dom.slotScanFeedback.className = 'slot-scan-feedback is-error';
+      console.warn('Could not start the driver bay QR scanner:', error);
     }
-    dom.slotScanFeedback.className = 'slot-scan-feedback is-error';
+  });
+
+  scanner.startPromise = startTask;
+  try {
+    await startTask;
   } finally {
+    if (scanner.startPromise === startTask) scanner.startPromise = null;
     dom.startSlotScanBtn.disabled = false;
   }
 }
@@ -2886,14 +2926,34 @@ async function decodeSlotQrImage(file, onProgress = () => {}) {
 
 async function stopDriverSlotScanner() {
   const scanner = state.slotScanner;
-  if (!scanner.instance || !scanner.isScanning) return;
+  if (scanner.stopPromise) return scanner.stopPromise;
+
+  // If a start is still pending, wait for it to finish before calling stop().
+  const stopTask = Promise.resolve().then(async () => {
+    if (scanner.startPromise) {
+      try {
+        await scanner.startPromise;
+      } catch (error) {
+        console.warn('Bay scanner startup did not complete before stop:', error);
+      }
+    }
+    if (!scanner.instance || !scanner.isScanning) return;
+
+    try {
+      await scanner.instance.stop();
+      scanner.isScanning = false;
+    } catch (error) {
+      console.warn('Could not stop the driver bay scanner:', error);
+      dom.slotScanFeedback.textContent = `Could not stop the camera: ${error.message || error}`;
+      dom.slotScanFeedback.classList.add('is-error');
+    }
+  });
+
+  scanner.stopPromise = stopTask;
   try {
-    await scanner.instance.stop();
-    scanner.isScanning = false;
-  } catch (error) {
-    console.warn('Could not stop the driver bay scanner:', error);
-    dom.slotScanFeedback.textContent = `Could not stop the camera: ${error.message || error}`;
-    dom.slotScanFeedback.classList.add('is-error');
+    await stopTask;
+  } finally {
+    if (scanner.stopPromise === stopTask) scanner.stopPromise = null;
   }
 }
 
